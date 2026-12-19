@@ -1132,8 +1132,8 @@ final class TvSeriesScrapeDialog {
         return httpGet(HTTP, url, referer, ua);
     }
 
-    private static String httpGet(
-            OkHttpClient client, String url, String referer, String ua) throws IOException {
+    private static String httpGet(OkHttpClient client, String url, String referer, String ua)
+            throws IOException {
         Request.Builder rb = new Request.Builder().url(url).header("User-Agent", ua);
         if (referer != null && !referer.isEmpty()) {
             rb.header("Referer", referer);
