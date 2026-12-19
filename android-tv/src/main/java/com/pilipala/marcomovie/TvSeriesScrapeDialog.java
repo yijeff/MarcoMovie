@@ -43,6 +43,16 @@ final class TvSeriesScrapeDialog {
                     .followRedirects(true)
                     .build();
 
+    /**
+     * Bangumi is unreachable on some domestic networks; fail fast so a dead Bangumi never stalls
+     * the scrape search dialog for the full default timeout.
+     */
+    private static final OkHttpClient BANGUMI_HTTP =
+            HTTP.newBuilder()
+                    .connectTimeout(1500, TimeUnit.MILLISECONDS)
+                    .readTimeout(2500, TimeUnit.MILLISECONDS)
+                    .build();
+
     private static final int[] OFFSET_PRESETS = {-24, -12, -3, -2, -1, 0, 1, 2, 3, 12, 24, 36, 50};
 
     static final class MediaCandidate {
@@ -1036,7 +1046,7 @@ final class TvSeriesScrapeDialog {
                     "https://api.bgm.tv/search/subject/"
                             + URLEncoder.encode(query, StandardCharsets.UTF_8.name())
                             + "?responseGroup=large&max_results=6";
-            String body = httpGet(url, null, "MarcoMovie/0.6.3 (AndroidTV)");
+            String body = httpGet(BANGUMI_HTTP, url, null, "MarcoMovie/0.6.3 (AndroidTV)");
             if (body == null || body.isEmpty()) return out;
             JSONObject root = new JSONObject(body);
             JSONArray list = root.optJSONArray("list");
@@ -1097,7 +1107,7 @@ final class TvSeriesScrapeDialog {
                     "https://api.bgm.tv/v0/episodes?subject_id="
                             + URLEncoder.encode(subjectId, StandardCharsets.UTF_8.name())
                             + "&type=0&limit=100";
-            String body = httpGet(url, null, "MarcoMovie/0.6.3 (AndroidTV)");
+            String body = httpGet(BANGUMI_HTTP, url, null, "MarcoMovie/0.6.3 (AndroidTV)");
             if (body == null || body.isEmpty()) return map;
             JSONObject root = new JSONObject(body);
             JSONArray data = root.optJSONArray("data");
@@ -1119,11 +1129,16 @@ final class TvSeriesScrapeDialog {
     }
 
     private static String httpGet(String url, String referer, String ua) throws IOException {
+        return httpGet(HTTP, url, referer, ua);
+    }
+
+    private static String httpGet(
+            OkHttpClient client, String url, String referer, String ua) throws IOException {
         Request.Builder rb = new Request.Builder().url(url).header("User-Agent", ua);
         if (referer != null && !referer.isEmpty()) {
             rb.header("Referer", referer);
         }
-        try (Response resp = HTTP.newCall(rb.build()).execute()) {
+        try (Response resp = client.newCall(rb.build()).execute()) {
             if (!resp.isSuccessful() || resp.body() == null) return "";
             return resp.body().string();
         }
