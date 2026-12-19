@@ -526,14 +526,15 @@ final class DoubanScoreRepository {
         String targetCore = TvSeriesScraper.normalizeCoreKey(cleanTitle);
         if (targetCore.isEmpty()) return 0.0;
 
-        // Fast path: Douban Rexxar search JSON (returns rating.value directly in 1 round-trip!)
+        // Fast path: Douban Rexxar generic search JSON (returns rating.value directly in 1
+        // round-trip). The old search/weixin endpoint now answers 403 need_login anonymously.
         try {
             String query = year != null && !year.isEmpty() ? (cleanTitle + " " + year) : cleanTitle;
             String url =
-                    "https://m.douban.com/rexxar/api/v2/search/weixin?q="
+                    "https://m.douban.com/rexxar/api/v2/search?q="
                             + URLEncoder.encode(query, "UTF-8")
-                            + "&start=0&count=6";
-            String body = httpGet(url, "https://m.douban.com/search/");
+                            + "&start=0&count=20";
+            String body = httpGet(url, "https://m.douban.com/");
             double best = parseRexxarSearchBestScore(body, targetCore, year);
             if (best >= 2.0) return best;
         } catch (Exception ignored) {
@@ -597,6 +598,11 @@ final class DoubanScoreRepository {
             for (int i = 0; i < items.length(); i++) {
                 JSONObject entry = items.optJSONObject(i);
                 if (entry == null) continue;
+                // Generic search mixes books / music into subjects.items; only rate film & TV.
+                String targetType = entry.optString("target_type", "").trim();
+                if (!targetType.isEmpty()
+                        && !"movie".equalsIgnoreCase(targetType)
+                        && !"tv".equalsIgnoreCase(targetType)) continue;
                 JSONObject target = entry.optJSONObject("target");
                 if (target == null) target = entry;
                 String title = target.optString("title", "");

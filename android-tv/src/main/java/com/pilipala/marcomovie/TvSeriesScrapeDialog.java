@@ -21,6 +21,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -646,7 +648,9 @@ final class TvSeriesScrapeDialog {
                             JSONObject pic = detail.optJSONObject("pic");
                             if (pic != null) {
                                 String large = pic.optString("large", "").trim();
-                                if (!large.isEmpty()) poster = large;
+                                // pic.large is only 540px wide; rebuild the 1080px rendition.
+                                String hdPoster = doubanLargePosterUrl(large);
+                                if (!hdPoster.isEmpty()) poster = hdPoster;
                             }
                             JSONObject rating = detail.optJSONObject("rating");
                             if (rating != null && rating.optDouble("value", 0) > 0) {
@@ -919,18 +923,84 @@ final class TvSeriesScrapeDialog {
         return found;
     }
 
+    private static final String DOUBAN_TV_UA =
+            "Mozilla/5.0 (Linux; Android 10; TV) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36";
+
+    /** Photo id suffix shared by every Douban photo rendition, e.g. {@code /public/p123.jpg}. */
+    private static final Pattern DOUBAN_PHOTO_ID =
+            Pattern.compile("/public/p[0-9]+\\.(?:jpg|jpeg|png|webp)", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Rebuilds a Douban poster URL as the 1080px-wide {@code l_ratio_poster} rendition. Search
+     * results only expose 120px-high signed thumbnails and the detail API returns a 540px-wide
+     * {@code m_ratio_poster}, both too soft for a TV grid; the unsigned l_ratio rendition is public
+     * and shares the same photo id.
+     */
+    static String doubanLargePosterUrl(String rawUrl) {
+        if (rawUrl == null) return "";
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty() || !trimmed.contains("doubanio.com")) return trimmed;
+        Matcher m = DOUBAN_PHOTO_ID.matcher(trimmed);
+        if (!m.find()) return trimmed;
+        return "https://img3.doubanio.com/view/photo/l_ratio_poster" + m.group();
+    }
+
     private static List<MediaCandidate> searchDouban(String query) {
+        // Generic Rexxar search works without login and its subjects.items covers both movie and
+        // tv. The dedicated search/weixin endpoint now answers 403 need_login for anonymous calls,
+        // so it is kept only as a fallback.
+        List<MediaCandidate> out = new ArrayList<>();
+        try {
+            String url =
+                    "https://m.douban.com/rexxar/api/v2/search?q="
+                            + URLEncoder.encode(query, StandardCharsets.UTF_8.name())
+                            + "&start=0&count=20";
+            String body = httpGet(url, "https://m.douban.com/", DOUBAN_TV_UA);
+            if (body != null && !body.isEmpty()) {
+                JSONObject root = new JSONObject(body);
+                JSONObject subjects = root.optJSONObject("subjects");
+                JSONArray items = subjects != null ? subjects.optJSONArray("items") : null;
+                if (items != null) {
+                    for (int i = 0; i < items.length() && out.size() < 8; i++) {
+                        JSONObject item = items.optJSONObject(i);
+                        if (item == null) continue;
+                        String type = item.optString("target_type", "").trim();
+                        if (!"movie".equalsIgnoreCase(type) && !"tv".equalsIgnoreCase(type)) {
+                            continue; // books / music / games etc. have no playable poster
+                        }
+                        JSONObject target = item.optJSONObject("target");
+                        if (target == null) continue;
+                        String id = target.optString("id", "").trim();
+                        String title = target.optString("title", "").trim();
+                        if (id.isEmpty() || title.isEmpty()) continue;
+                        String kind = "tv".equalsIgnoreCase(type) ? "tv" : "movie";
+                        String year = target.optString("year", "").trim();
+                        double score = 0.0;
+                        JSONObject rating = target.optJSONObject("rating");
+                        if (rating != null) score = rating.optDouble("value", 0.0);
+                        String poster =
+                                doubanLargePosterUrl(target.optString("cover_url", "").trim());
+                        out.add(
+                                new MediaCandidate(
+                                        "douban", id, kind, title, year, score, 0, poster, ""));
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        if (!out.isEmpty()) return out;
+        return searchDoubanWeixin(query);
+    }
+
+    /** Legacy endpoint kept as a safety net in case Douban restores anonymous access. */
+    private static List<MediaCandidate> searchDoubanWeixin(String query) {
         List<MediaCandidate> out = new ArrayList<>();
         try {
             String url =
                     "https://m.douban.com/rexxar/api/v2/search/weixin?q="
                             + URLEncoder.encode(query, StandardCharsets.UTF_8.name())
                             + "&start=0&count=8";
-            String body =
-                    httpGet(
-                            url,
-                            "https://m.douban.com/",
-                            "Mozilla/5.0 (Linux; Android 10; TV) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36");
+            String body = httpGet(url, "https://m.douban.com/", DOUBAN_TV_UA);
             if (body == null || body.isEmpty()) return out;
             JSONObject root = new JSONObject(body);
             JSONObject subjects = root.optJSONObject("subjects");
@@ -939,12 +1009,13 @@ final class TvSeriesScrapeDialog {
             for (int i = 0; i < items.length() && out.size() < 6; i++) {
                 JSONObject item = items.optJSONObject(i);
                 if (item == null) continue;
+                String type = item.optString("target_type", "movie");
+                if (!"movie".equalsIgnoreCase(type) && !"tv".equalsIgnoreCase(type)) continue;
                 JSONObject target = item.optJSONObject("target");
                 if (target == null) continue;
                 String id = target.optString("id", "").trim();
                 String title = target.optString("title", "").trim();
                 if (id.isEmpty() || title.isEmpty()) continue;
-                String type = item.optString("target_type", "movie");
                 String kind = "tv".equalsIgnoreCase(type) ? "tv" : "movie";
                 String year = target.optString("year", "").trim();
                 double score = 0.0;

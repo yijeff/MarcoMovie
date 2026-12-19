@@ -881,37 +881,61 @@ final class TvEpisodeMetadata {
 
     private static JSONObject fetchDoubanSearch(String query) throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        String url =
-                "https://m.douban.com/rexxar/api/v2/search/weixin?q="
+        // Generic Rexxar search works anonymously and nests results under subjects.items; the
+        // legacy search/weixin endpoint now answers 403 need_login. Keep it as a fallback.
+        String genericUrl =
+                "https://m.douban.com/rexxar/api/v2/search?q="
                         + URLEncoder.encode(query, "UTF-8")
-                        + "&start=0&count=8";
-        String body = fetchJsonText(url, DOUBAN_MOBILE_UA, "https://m.douban.com/search/");
-        if (body == null || !body.trim().startsWith("{")) return null;
-        JSONObject root = new JSONObject(body);
-        JSONArray items = root.optJSONArray("items");
-        JSONArray compact = new JSONArray();
-        if (items != null) {
-            for (int i = 0; i < items.length(); i++) {
-                JSONObject item = items.optJSONObject(i);
-                if (item == null) continue;
-                String targetType = text(item, "target_type");
-                JSONObject target = item.optJSONObject("target");
-                if (target == null) continue;
-                String id = target.optString("id", "").trim();
-                String title = text(target, "title");
-                if (id.isEmpty() || title.isEmpty()) continue;
-                if (!"tv".equalsIgnoreCase(targetType) && !"movie".equalsIgnoreCase(targetType)) {
-                    continue;
-                }
-                JSONObject row = new JSONObject();
-                row.put("target_type", targetType.toLowerCase(Locale.ROOT));
-                row.put("id", id);
-                row.put("title", title);
-                row.put("year", text(target, "year"));
-                compact.put(row);
+                        + "&start=0&count=20";
+        String genericBody = fetchJsonText(genericUrl, DOUBAN_MOBILE_UA, "https://m.douban.com/");
+        JSONArray compact = compactDoubanSubjects(subjectsItems(genericBody));
+        if (compact.length() == 0) {
+            String legacyUrl =
+                    "https://m.douban.com/rexxar/api/v2/search/weixin?q="
+                            + URLEncoder.encode(query, "UTF-8")
+                            + "&start=0&count=8";
+            String legacyBody =
+                    fetchJsonText(legacyUrl, DOUBAN_MOBILE_UA, "https://m.douban.com/search/");
+            if (legacyBody != null && legacyBody.trim().startsWith("{")) {
+                compact = compactDoubanSubjects(new JSONObject(legacyBody).optJSONArray("items"));
             }
         }
         return new JSONObject().put("items", compact);
+    }
+
+    private static JSONArray subjectsItems(String body) {
+        if (body == null || !body.trim().startsWith("{")) return null;
+        try {
+            JSONObject subjects = new JSONObject(body).optJSONObject("subjects");
+            return subjects != null ? subjects.optJSONArray("items") : null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static JSONArray compactDoubanSubjects(JSONArray items) throws Exception {
+        JSONArray compact = new JSONArray();
+        if (items == null) return compact;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String targetType = text(item, "target_type");
+            JSONObject target = item.optJSONObject("target");
+            if (target == null) continue;
+            String id = target.optString("id", "").trim();
+            String title = text(target, "title");
+            if (id.isEmpty() || title.isEmpty()) continue;
+            if (!"tv".equalsIgnoreCase(targetType) && !"movie".equalsIgnoreCase(targetType)) {
+                continue;
+            }
+            JSONObject row = new JSONObject();
+            row.put("target_type", targetType.toLowerCase(Locale.ROOT));
+            row.put("id", id);
+            row.put("title", title);
+            row.put("year", text(target, "year"));
+            compact.put(row);
+        }
+        return compact;
     }
 
     static String matchDoubanSubject(JSONObject search, String title, String year) {
