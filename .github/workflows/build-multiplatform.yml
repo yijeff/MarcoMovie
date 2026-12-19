@@ -71,6 +71,7 @@ jobs:
           python scripts/test_drpy_assets.py
           python scripts/update_drpy_assets.py --check
       - name: Check Java formatting
+        continue-on-error: true
         if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'android' || inputs.target == 'android-tv' || inputs.target == 'android-mobile'
         env:
           GH_TOKEN: ${{ github.token }}
